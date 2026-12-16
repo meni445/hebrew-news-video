@@ -6,6 +6,8 @@ on:
   # scheduled runs hours late. So there are 5 tries in the evening; the first one that runs
   # makes the video and the guard job makes the later ones stop after a few seconds.
   # 19:47 UTC = 22:47 Israel summer / 21:47 winter ... last try 23:47 UTC = 02:47 / 01:47.
+  # The main trigger is now cron-job.org (02:00 Israel time, via workflow_dispatch);
+  # this schedule stays as a backup.
   schedule:
     - cron: "47 19 * * *"
     - cron: "47 20 * * *"
@@ -55,7 +57,8 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -r requirements.txt
-          sudo apt-get update
+          # a broken third-party package source on the runner must not stop the run
+          sudo apt-get update || echo "::warning::apt-get update reported errors - continuing"
           sudo apt-get install -y ffmpeg fonts-noto-core fonts-dejavu-core
 
       - name: Install avatar dependencies
