@@ -75,6 +75,9 @@ def ensure_repo():
         (W2L_DIR / "audio.py", "librosa.filters.mel(hp.sample_rate, hp.n_fft,",
          "librosa.filters.mel(sr=hp.sample_rate, n_fft=hp.n_fft,"),
         (W2L_DIR / "face_detection" / "utils.py", "dtype=np.int)", "dtype=int)"),
+        # newer torch refuses to open the old-format face detector file unless told it is trusted
+        (W2L_DIR / "face_detection" / "detection" / "sfd" / "sfd_detector.py",
+         "torch.load(path_to_detector)", "torch.load(path_to_detector, weights_only=False)"),
     ]
     for path, old, new in patches:
         t = path.read_text(encoding="utf-8")
