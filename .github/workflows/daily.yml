@@ -156,6 +156,17 @@ jobs:
           THUMB_V2: "1"
         run: python render.py
 
+      - name: Sound design (noise cleanup, story-change sound, music)
+        env:
+          SOUND_GAP_CLEAN: "1"
+          SOUND_TRANSITIONS: "1"
+          SOUND_MUSIC: "1"
+          MUSIC_FILE: "music.mp3"
+          TRANSITION_FILE: "transition.mp3"
+          MUSIC_DB: "-22"
+          TRANSITION_DB: "-10"
+        run: python sound.py
+
       - name: Upload to YouTube
         env:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
