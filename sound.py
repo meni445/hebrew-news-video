@@ -31,6 +31,11 @@ TRANSITION_DB = float(os.getenv("TRANSITION_DB", "-10"))    # story-change sound
 GAP_MIN_PAUSE = float(os.getenv("SOUND_GAP_MIN_PAUSE", "0.16"))   # seconds of quiet that isolate it
 GAP_SHORT = float(os.getenv("SOUND_GAP_SHORT", "0.30"))           # up to this long: always noise
 GAP_UNVOICED = float(os.getenv("SOUND_GAP_UNVOICED", "1.5"))      # up to this long: noise if not a voice
+# The voice model also ends some answers with a loud hiss right after the last word. It is
+# recognised as noise-like sound that is as loud as the loudest speech, in the last part of a story.
+BURST_TAIL = float(os.getenv("SOUND_BURST_TAIL", "0.6"))          # seconds at the end that are checked
+BURST_DB = float(os.getenv("SOUND_BURST_DB", "-2"))               # loudness vs. the loud speech level
+BURST_MIN = float(os.getenv("SOUND_BURST_MIN", "0.03"))           # shortest burst that counts
 
 SR = 48000
 
@@ -161,6 +166,33 @@ def voiced_share(x, sr):
     return voiced / frames if frames else 0.0
 
 
+def tail_burst(data, sr, loud_db):
+    """Start (seconds) of a loud hiss at the end of a part, or None."""
+    import numpy as np
+    flen = int(sr * 0.005)
+    first = max(0, len(data) - int(sr * BURST_TAIL))
+    tail = data[first:]
+    nf = len(tail) // flen
+    if nf < 10:
+        return None
+    x = tail[:nf * flen].reshape(nf, flen)
+    db = 20 * np.log10(np.sqrt((x ** 2).mean(axis=1)) / 32768 + 1e-9)
+    zcr = (np.diff(np.signbit(x), axis=1) != 0).mean(axis=1)
+    hits = np.where((zcr > 0.25) & (db > loud_db + BURST_DB))[0]
+    if len(hits) * 0.005 < BURST_MIN:
+        return None
+    k = int(hits[0])
+    voiced_after = (zcr[k:] < 0.12) & (db[k:] > loud_db - 20)     # real speech after it: leave it alone
+    if voiced_after.sum() * 0.005 > 0.04:
+        return None
+    for _ in range(6):                                        # step back to where the burst begins
+        if k > 0 and db[k - 1] > loud_db - 10:
+            k -= 1
+        else:
+            break
+    return max(0.0, (first + k * flen) / sr - 0.010)
+
+
 def speech_span(wav_path):
     """(start_sec, end_sec, length_sec) of the real speech in a part, without edge noises.
     Returns None when nothing needs to be cut."""
@@ -177,7 +209,10 @@ def speech_span(wav_path):
         return None
     x = data[:nf * flen].reshape(nf, flen)
     db = 20 * np.log10(np.sqrt((x ** 2).mean(axis=1)) / 32768 + 1e-9)
-    active = db > max(np.percentile(db, 95) - 35, -55)
+    loud_db = float(np.percentile(db, 95))
+    length = len(data) / sr
+    burst = tail_burst(data, sr, loud_db)
+    active = db > max(loud_db - 35, -55)
 
     gap = max(1, round(GAP_MIN_PAUSE / 0.02))
     islands = []                                             # [first frame, end frame) of each sound
@@ -192,7 +227,7 @@ def speech_span(wav_path):
                 islands.append([start, i])
             start = None
     if len(islands) < 2:
-        return None
+        return (0.0, burst, length) if burst is not None else None
     total = sum(b - a for a, b in islands)
 
     def is_noise(a, b):
@@ -218,12 +253,14 @@ def speech_span(wav_path):
             dropped += b - a
         else:
             break
-    if lo == 0 and hi == len(islands):
-        return None
     pad = 4                                                  # keep 80 ms around the speech
     s = 0.0 if lo == 0 else max(0, islands[lo][0] - pad) * 0.02
-    e = len(data) / sr if hi == len(islands) else min(nf, islands[hi - 1][1] + pad) * 0.02
-    return s, e, len(data) / sr
+    e = length if hi == len(islands) else min(nf, islands[hi - 1][1] + pad) * 0.02
+    if burst is not None:
+        e = min(e, burst)
+    if s == 0.0 and e >= length:
+        return None
+    return s, e, length
 
 
 def mute_windows(day_dir, parts):
@@ -269,15 +306,17 @@ def main():
     sound_dir = day_dir / "sound"
     sound_dir.mkdir(exist_ok=True)
 
-    # the voice goes to both speakers at its original level
-    voice = "[0:a]aresample=48000,pan=stereo|c0=c0|c1=c0"
+    # the voice goes to both speakers at its original level; time is counted from its first sample
+    voice = "[0:a]aresample=48000,asetpts=N/SR/TB,pan=stereo|c0=c0|c1=c0"
     if GAP_CLEAN:
         print("Checking for noise between stories...")
         windows = mute_windows(day_dir, parts)
         if not windows:
             print("  none found")
-        for a, b in windows:
-            voice += f",volume=0:enable='between(t,{a:.3f},{b:.3f})'"
+        if windows:
+            # small audio blocks, so that the silencing starts and ends exactly where the noise does
+            gate = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in windows)
+            voice += f",asetnsamples=n=64:p=0,volume=0:enable='{gate}'"
     filters = [voice + "[voice]"]
     inputs = ["-i", str(narration)]
     mix = ["[voice]"]
